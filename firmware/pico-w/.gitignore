@@ -1,0 +1,8 @@
+/target/
+/dist/
+*.uf2
+*.bin
+*.json
+*.pem
+*.key
+__pycache__/

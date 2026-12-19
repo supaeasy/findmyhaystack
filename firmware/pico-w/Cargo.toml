@@ -1,0 +1,34 @@
+[package]
+name = "tracker"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+dual = []
+rolling = ["dual"]
+fixed-power = []
+
+[target.'cfg(target_os = "none")'.dependencies]
+embassy-rp = { version = "0.10", features = ["critical-section-impl","time-driver"] }
+embassy-executor = { version = "0.10", features = ["platform-cortex-m","executor-thread"] }
+embassy-time = "0.5"
+embassy-futures = "0.1"
+cyw43 = { version = "0.7", features = ["bluetooth"] }
+cyw43-pio = "0.10"
+cyw43-setup = "1"
+cyw43-firmware = { version = "0.1", features = ["bluetooth"] }
+aligned = "0.4"
+bt-hci = "0.8"
+cortex-m-rt = "0.7"
+cortex-m = "0.7"
+panic-halt = "1"
+
+[target.thumbv6m-none-eabi.dependencies]
+embassy-rp = { version = "0.10", features = ["rp2040"] }
+
+[target."thumbv8m.main-none-eabihf".dependencies]
+embassy-rp = { version = "0.10", features = ["rp235xa"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
