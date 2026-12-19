@@ -64,7 +64,8 @@ class FcmReceiver:
         if self._listening and self._loop and self.pc.run_state in (
                 FcmPushClientRunState.STOPPING, FcmPushClientRunState.STOPPED):
             print("[FCMReceiver] Listener stopped, restarting...")
-            asyncio.run_coroutine_threadsafe(self.pc.start(), self._loop)
+            # Wait for the new state, or the next request starts a second listener
+            asyncio.run_coroutine_threadsafe(self.pc.start(), self._loop).result(timeout=10)
 
     def stop_listening(self):
         if self._loop and self._loop.is_running():

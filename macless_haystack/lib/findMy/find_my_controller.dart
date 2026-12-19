@@ -1,11 +1,10 @@
-import 'dart:collection';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_settings_screens/flutter_settings_screens.dart';
+import 'package:macless_haystack/findMy/endpoint.dart';
 import 'package:macless_haystack/findMy/models.dart';
-import 'package:macless_haystack/findMy/reports_fetcher.dart';
 import 'package:logger/logger.dart';
 import 'package:pointycastle/export.dart';
 
@@ -17,91 +16,41 @@ import 'package:pointycastle/src/utils.dart' as pc_utils;
 
 import '../preferences/user_preferences_model.dart';
 
+/// Keys exist only here: an error while reading must not delete them, which is the default.
+const secureStorage = FlutterSecureStorage(aOptions: AndroidOptions(resetOnError: false));
+
 class FindMyController {
-  static const _storage = FlutterSecureStorage();
+  static const _storage = secureStorage;
   static final ECCurve_secp224r1 _curveParams = ECCurve_secp224r1();
-  static final HashMap _keyCache = HashMap();
 
   static final logger = Logger(
     printer: PrettyPrinter(methodCount: 0),
   );
 
-  /// Starts a new, fetches and decrypts all location reports
-  /// for the given [FindMyKeyPair].
-  /// Returns a list of [FindMyLocationReport]'s.
-  static Future<List<FindMyLocationReport>> computeResults(
-      List<FindMyKeyPair> keyPairs, String? url) async {
-    for (var kp in keyPairs) {
-      await _loadPrivateKey(kp);
+  /// Fetches the location reports for the given [FindMyKeyPair]s, newest first.
+  /// Only the newest one is decrypted yet.
+  static Future<List<FindMyLocationReport>> fetchReports(
+      List<FindMyKeyPair> keyPairs) async {
+    final byId = {for (final e in keyPairs) e.getHashedAdvertisementKey(): e};
+    final days = Settings.getValue<int>(numberOfDaysToFetch,
+        defaultValue: defaultDaysToFetch)!;
+    final answer = await Endpoint.request('POST', '/',
+        body: {'ids': byId.keys.toList(), 'days': days == 0 ? 7 : days},
+        timeout: const Duration(minutes: 3)); // the first Apple request after a start is slow
+    final reports = [
+      // 0 = latest location only
+      for (final result in (answer['results'] as List).take(days == 0 ? 1 : 1 << 30))
+        FindMyLocationReport.decrypted(
+            result, byId[result['id']]!.getBase64PrivateKey(), result['id'])
+    ];
+    if (reports.isNotEmpty) {
+      try {
+        await reports.first.decrypt();
+      } catch (e) {
+        logger.w('Skipping a damaged report', error: e);
+      }
     }
-
-    Map map = <String, Object>{};
-    map['keyPair'] = keyPairs;
-    if (url?.isEmpty ?? true) {
-      url = 'http://localhost:6176';
-    }
-
-    map['url'] = url;
-    map['daysToFetch'] =
-        Settings.getValue<int>(numberOfDaysToFetch,
-            defaultValue: defaultDaysToFetch)!;
-    map['user'] = Settings.getValue<String>(endpointUser, defaultValue: '')!;
-    map['pass'] = Settings.getValue<String>(endpointPass, defaultValue: '')!;
-    return compute(_getListedReportResults, map);
-  }
-
-  /// Fetches and decrypts the location reports for the given
-  /// [FindMyKeyPair] from apples FindMy Network.
-  /// Returns a list of [FindMyLocationReport].
-  static Future<List<FindMyLocationReport>> _getListedReportResults(
-      Map map) async {
-    List<FindMyLocationReport> results = <FindMyLocationReport>[];
-    List<FindMyKeyPair> keyPairs = map['keyPair'];
-    var url = map['url'];
-    int daysToFetch = map['daysToFetch'];
-    Map<String, FindMyKeyPair> hashedKeyKeyPairsMap = {
-      for (var e in keyPairs) e.getHashedAdvertisementKey(): e
-    };
-
-    // 0 = latest location only. The endpoint returns the newest report first.
-    List jsonResults = await ReportsFetcher.fetchLocationReports(
-        hashedKeyKeyPairsMap.keys,
-        daysToFetch == 0 ? 7 : daysToFetch,
-        url,
-        map['user'],
-        map['pass']);
-    if (daysToFetch == 0) jsonResults = jsonResults.take(1).toList();
-    FindMyLocationReport? latest;
-    for (var result in jsonResults) {
-      FindMyKeyPair keyPair =
-          hashedKeyKeyPairsMap[result['id']] as FindMyKeyPair;
-      var currentReport = FindMyLocationReport.decrypted(
-        result,
-        keyPair.getBase64PrivateKey(),
-        keyPair.getHashedAdvertisementKey(),
-      );
-      latest ??= currentReport;
-      results.add(currentReport);
-    }
-    if (latest != null) {
-      await latest.decrypt();
-    }
-    return results;
-  }
-
-  /// Loads the private key from the local cache or secure storage and adds it
-  /// to the given [FindMyKeyPair].
-  static Future<void> _loadPrivateKey(FindMyKeyPair keyPair) async {
-    String? privateKey;
-    if (!_keyCache.containsKey(keyPair.hashedPublicKey)) {
-      privateKey = await _storage.read(key: keyPair.hashedPublicKey);
-      final newKey =
-          _keyCache.putIfAbsent(keyPair.hashedPublicKey, () => privateKey);
-      assert(newKey == privateKey);
-    } else {
-      privateKey = _keyCache[keyPair.hashedPublicKey];
-    }
-    keyPair.privateKeyBase64 = privateKey!;
+    return reports;
   }
 
   /// Derives an [ECPublicKey] from a given [ECPrivateKey] on the given curve.

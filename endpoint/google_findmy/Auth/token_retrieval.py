@@ -9,6 +9,16 @@ from Auth.aas_token_retrieval import get_aas_token
 from Auth.fcm_receiver import FcmReceiver
 
 
+class _AdapterWithTimeout(gpsoauth.AuthHTTPAdapter):
+    """findmyhaystack: gpsoauth waits for ever, so a stalled connection would stop the polling."""
+
+    def send(self, request, **kwargs):
+        return super().send(request, **{**kwargs, 'timeout': kwargs.get('timeout') or 30})
+
+
+gpsoauth.AuthHTTPAdapter = _AdapterWithTimeout
+
+
 def request_token(username, scope, play_services = False):
 
     aas_token = get_aas_token()

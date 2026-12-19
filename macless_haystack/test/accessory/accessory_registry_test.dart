@@ -460,7 +460,7 @@ void main() {
       googleReports = {};
       fetchedApple = [];
       fetchedGoogle = [];
-      registry.appleReportsFetcher = (accessory, url) async {
+      registry.appleReportsFetcher = (accessory) async {
         fetchedApple.add(accessory.hashedPublicKey);
         return appleReports[accessory.hashedPublicKey] ?? [];
       };
@@ -650,7 +650,7 @@ void main() {
         () async {
       final tag = newAccessory(locationModel, googleId: 'g1');
       registry.appleReportsFetcher =
-          (accessory, url) => Future.error(Exception('apple down'));
+          (accessory) => Future.error(Exception('apple down'));
       registry.googleReportsFetcher =
           (ids, days) => Future.error(Exception('google down'));
 

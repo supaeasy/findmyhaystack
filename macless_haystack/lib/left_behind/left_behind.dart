@@ -199,7 +199,7 @@ class LeftBehind extends ChangeNotifier with WidgetsBindingObserver {
   /// Gives the watch what the tags send. Runs whenever the tags change.
   /// Ends when the latest change has arrived.
   Future<void> _sync() {
-    if (registry.loading || !available) return Future.value();
+    if (registry.loading || registry.loadError != null || !available) return Future.value();
     _syncAgain = _syncing != null;
     return _syncing ??= _sendTags().whenComplete(() => _syncing = null);
   }

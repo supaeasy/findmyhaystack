@@ -715,6 +715,7 @@ class FcmPushClient:  # pylint:disable=too-many-instance-attributes
     async def _listen(self) -> None:
         """listens for push notifications."""
         if not await self._connect_with_retry():
+            self._terminate()  # findmyhaystack: else ensure_listening() never starts it again
             return
 
         try:

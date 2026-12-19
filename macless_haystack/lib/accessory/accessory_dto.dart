@@ -3,12 +3,8 @@ class AccessoryDTO {
   int id;
   List<double> colorComponents;
   String name;
-  double? lastDerivationTimestamp;
-  String? symmetricKey;
-  int? updateInterval;
   String privateKey;
   String icon;
-  String? oldestRelevantSymmetricKey;
   bool isActive;
   List<String>? additionalKeys;
 
@@ -27,12 +23,8 @@ class AccessoryDTO {
       {required this.id,
       required this.colorComponents,
       required this.name,
-      this.lastDerivationTimestamp,
-      this.symmetricKey,
-      this.updateInterval,
       required this.privateKey,
       required this.icon,
-      this.oldestRelevantSymmetricKey,
       required this.isActive,
       this.additionalKeys,
       this.googleId,
@@ -59,12 +51,8 @@ class AccessoryDTO {
             .map((val) => double.parse(val.toString()))
             .toList(),
         name = json['name'],
-        lastDerivationTimestamp = json['lastDerivationTimestamp'] ?? 0,
-        symmetricKey = json['symmetricKey'] ?? '',
-        updateInterval = json['updateInterval'] ?? 0,
         privateKey = json['privateKey'] ?? '',
         icon = json['icon'],
-        oldestRelevantSymmetricKey = json['oldestRelevantSymmetricKey'] ?? '',
   /*isDeployed is only for migration an can be removed in the future*/
         isActive = json['isDeployed'] ?? json['isActive'],
         additionalKeys = json['additionalKeys']?.cast<String>() ?? List.empty(),

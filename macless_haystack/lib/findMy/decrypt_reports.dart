@@ -78,8 +78,8 @@ class DecryptReports {
     final status = payload.buffer.asByteData(9, 1).getUint8(0);
 
     AccessoryBatteryStatus? batteryStatus;
-    //STATUS_FLAG_BATTERY_UPDATES_SUPPORT is set (macless firmware) or status is not zero (pix firmware)
-    if (status & 00100000 != 0 || status > 0) {
+    // Firmware that measures the battery always sets a bit
+    if (status > 0) {
       switch (status >> 6) {
         // get highest 2 bits
         case 0:
@@ -111,7 +111,7 @@ class DecryptReports {
   }
 
   /// Decrypts the given cipher text with the key data using an AES-GCM block cipher.
-  /// Returns the decrypted raw data.
+  /// Returns the decrypted raw data. Throws if the data does not match its [tag].
   static Uint8List _decryptPayload(
       Uint8List cipherText, Uint8List symmetricKey, Uint8List tag) {
     final decryptionKey = symmetricKey.sublist(0, 16);
@@ -120,17 +120,9 @@ class DecryptReports {
     final aesGcm = GCMBlockCipher(AESEngine())
       ..init(
           false,
-          AEADParameters(
-              KeyParameter(decryptionKey), tag.lengthInBytes * 8, iv, tag));
-
-    final plainText = Uint8List(cipherText.length);
-    var offset = 0;
-    while (offset < cipherText.length) {
-      offset += aesGcm.processBlock(cipherText, offset, plainText, offset);
-    }
-
-    assert(offset == cipherText.length);
-    return plainText;
+          AEADParameters(KeyParameter(decryptionKey), tag.lengthInBytes * 8, iv,
+              Uint8List(0)));
+    return aesGcm.process(Uint8List.fromList([...cipherText, ...tag]));
   }
 
   /// ANSI X.963 key derivation to calculate the actual (symmetric) advertisement

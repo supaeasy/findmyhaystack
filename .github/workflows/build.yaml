@@ -96,6 +96,16 @@ jobs:
         run: |
           flutter build apk --release --build-name=${{ env.VERSION }} --build-number=${{ github.run_number }}
           mv build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/findmyhaystack.apk
+      - name: Sign the APK with the private key
+        env:
+          APK_KEYSTORE: ${{ secrets.APK_KEYSTORE }}
+          APK_KEYSTORE_PASSWORD: ${{ secrets.APK_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$APK_KEYSTORE" ]; then
+            echo '::warning::No secret APK_KEYSTORE: the APK is signed with the public key of the repository only'
+            exit 0
+          fi
+          sh macless_haystack/android/sign-apk.sh macless_haystack/build/app/outputs/flutter-apk/findmyhaystack.apk
       - name: Android unit tests
         working-directory: ./macless_haystack/android
         run: ./gradlew :app:testDebugUnitTest

@@ -1,6 +1,6 @@
+import os
 import time
 
-import urllib3
 from getpass import getpass
 import plistlib as plist
 import json
@@ -29,8 +29,8 @@ DEVICE_ID = uuid.uuid4()
 srp.rfc5054_enable()
 srp.no_username_in_x()
 
-# Disable SSL Warning
-urllib3.disable_warnings()
+# gsa.apple.com has a certificate of Apple's own authority, which is not in the usual lists
+APPLE_ROOT_CA = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'apple_root_ca.pem')
 
 logger = logging.getLogger()
 
@@ -66,7 +66,6 @@ def icloud_login_mobileme(username='', password=''):
             auth=(username, pet),
             data=data,
             headers=headers,
-            verify=False,
     ) as resp:
         resp.raise_for_status()
     response = f"HTTP-Code: {resp.status_code}\n{resp.text}"
@@ -151,7 +150,7 @@ def gsa_authenticated_request(parameters):
             "https://gsa.apple.com/grandslam/GsService2",
             headers=headers,
             data=plist.dumps(body),
-            verify=False,
+            verify=APPLE_ROOT_CA,
             timeout=5,
     ) as resp:
         resp.raise_for_status()
@@ -249,7 +248,7 @@ def sms_second_factor(dsid, idms_token):
 
     # Extract the "boot_args" from the auth page to get the id of the trusted phone number
     pattern = r'<script.*class="boot_args">\s*(.*?)\s*</script>'
-    with requests.get("https://gsa.apple.com/auth", headers=headers, verify=False) as auth:
+    with requests.get("https://gsa.apple.com/auth", headers=headers, verify=APPLE_ROOT_CA) as auth:
         auth.raise_for_status()
         sms_id = 1
         match = re.search(pattern, auth.text, re.DOTALL)
@@ -295,7 +294,7 @@ def sms_second_factor(dsid, idms_token):
             "https://gsa.apple.com/auth/verify/phone/securitycode",
             json=body,
             headers=headers,
-            verify=False,
+            verify=APPLE_ROOT_CA,
             timeout=5,
     ) as resp:
         resp.raise_for_status()
@@ -325,7 +324,6 @@ def request_code(headers,sms_id):
             "https://idmsa.apple.com/appleauth/auth/verify/phone",
             json=body,
             headers=headers,
-            verify=False,
             timeout=5
     ) as req:
         req.raise_for_status()

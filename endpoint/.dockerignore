@@ -6,4 +6,3 @@ data/*.json
 data/*.pem
 data/CoreADI*
 data/macos-adi*
-!data/rename_me.pem

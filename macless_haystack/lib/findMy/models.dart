@@ -108,16 +108,12 @@ class FindMyReport {
   DateTime? timestamp;
 
   FindMyReport(this.payload, this.id, this.statusCode);
-
-  FindMyReport.completeInit( this.payload, this.id,
-      this.statusCode, this.confidence, this.timestamp);
 }
 
 class FindMyKeyPair {
   final ECPublicKey _publicKey;
   final ECPrivateKey _privateKey;
   final String hashedPublicKey;
-  String? privateKeyBase64;
 
   /// Time when this key was used to send BLE advertisements
   DateTime startTime;

@@ -212,6 +212,9 @@ class Accessory {
   /// If this accessory sends Apple Find My advertisements (has an Apple key).
   bool get hasApple => hashedPublicKey.isNotEmpty;
 
+  /// An [id] no other accessory has.
+  String get ownId => hasApple ? hashedPublicKey : 'google-$googleId';
+
   /// If this accessory is linked to a tracker in Google Find Hub.
   bool get hasGoogle => googleId != null && googleId!.isNotEmpty;
 
@@ -402,10 +405,6 @@ class Accessory {
     return keyPair.getBase64PrivateKey();
   }
 
-  Future<String> getHashedPublicKey() async {
-    return hashedPublicKey;
-  }
-
   Future<List<String>> getAdditionalPrivateKeys() {
     return Stream.fromIterable(additionalKeys)
         .asyncMap(
@@ -515,9 +514,5 @@ class Accessory {
       final days = key.startsWith(_googleHash) ? historyDays + 1 : 8;
       return now - value > days * Duration.millisecondsPerDay;
     });
-  }
-
-  void clearLocationHistory() {
-    locationHistory.clear();
   }
 }

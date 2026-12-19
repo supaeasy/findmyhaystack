@@ -319,8 +319,10 @@ class Api:
                 flasher.flash_esp32(tag, port, log)
             else:
                 flasher.flash_nrf(tag, log)
+            sent = flasher.sent_settings(tag)
+            tag = self._store.get(tag_id) or tag  # it may have been edited meanwhile
             tag['flashed'] = int(time.time())
-            tag['flashedPower'] = flasher.sent_settings(tag)
+            tag['flashedPower'] = sent
             self._store.save(tag)
             log('Done – the tag is advertising now.')
             return _public_tag(tag)

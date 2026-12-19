@@ -15,17 +15,21 @@ const accessoryStorageKey = 'ACCESSORIES';
 const historyStorageKey = 'HISTORY';
 
 class AccessoryRegistry extends ChangeNotifier {
-  var _storage = const FlutterSecureStorage();
+  FlutterSecureStorage _storage = secureStorage;
   List<Accessory> _accessories = [];
   bool loading = false;
   bool initialLoadFinished = false;
+
+  /// Why the accessories could not be read. Nothing is stored then: the empty
+  /// list would replace them.
+  Object? loadError;
 
   /// Problems of the last refresh that did not stop it (e.g. one network failed).
   List<String> lastWarnings = [];
 
   /// Fetches the Apple Find My reports of one accessory. Replaceable in tests.
   @visibleForTesting
-  Future<List<FindMyLocationReport>> Function(Accessory accessory, String? url)
+  Future<List<FindMyLocationReport>> Function(Accessory accessory)
       appleReportsFetcher = _fetchAppleReports;
 
   /// Fetches the Google Find Hub reports of the given trackers for the last
@@ -50,32 +54,44 @@ class AccessoryRegistry extends ChangeNotifier {
   /// Loads the user's accessories from persistent storage.
   Future<void> loadAccessories() async {
     loading = true;
-
-    String? serialized;
-
+    loadError = null;
     try {
-      serialized = await _storage.read(key: accessoryStorageKey);
+      final serialized = await _storage.read(key: accessoryStorageKey);
+      final accessoryJson = serialized == null ? [] : json.decode(serialized) as List;
+      _accessories = [for (final val in accessoryJson) Accessory.fromJson(val)];
+      await clearInvalidAccessories(_accessories);
+      final separated = _separateIds();
+      await loadHistory();
+      if (separated) await _storeAccessories();
     } catch (e) {
-      serialized = null;
-    }
-    
-    if (serialized != null) {
-      List accessoryJson = json.decode(serialized);
-      List<Accessory> loadedAccessories =
-          accessoryJson.map((val) => Accessory.fromJson(val)).toList();
-      _accessories = loadedAccessories;
-      clearInvalidAccessories(_accessories);
-      if (_accessories.length != loadedAccessories.length) {
-        _storeAccessories();
-      }
-    } else {
+      logger.e('The accessories could not be read', error: e);
+      loadError = e;
       _accessories = [];
     }
-    await loadHistory();
-
     loading = false;
 
     notifyListeners();
+  }
+
+  /// Deletes everything, for a storage that stays unreadable (e.g. copied from another phone).
+  Future<void> startOver() async {
+    await const FlutterSecureStorage().deleteAll(); // with the default options it also deletes what it cannot read
+    await loadAccessories();
+  }
+
+  /// Files exported before version 1.4.2 gave every tag the id 0, so the imported tags shared one
+  /// history. It belongs to none of them for sure: forget it and load the reports again.
+  bool _separateIds() {
+    final count = <String, int>{};
+    for (final a in _accessories) {
+      count[a.id] = (count[a.id] ?? 0) + 1;
+    }
+    final shared = _accessories.where((a) => count[a.id]! > 1).toList();
+    for (final a in shared) {
+      a.id = a.ownId;
+      a.hashesWithTS.clear();
+    }
+    return shared.isNotEmpty;
   }
 
   set setStorage(FlutterSecureStorage s) {
@@ -118,7 +134,6 @@ class AccessoryRegistry extends ChangeNotifier {
               });
 
     // request location updates for all accessories simultaneously
-    String? url = Settings.getValue<String>(endpointUrl);
     for (var i = 0; i < currentAccessories.length; i++) {
       var accessory = currentAccessories.elementAt(i);
       if (!accessory.hasApple) {
@@ -127,7 +142,7 @@ class AccessoryRegistry extends ChangeNotifier {
       }
 
       var locationRequest =
-          appleReportsFetcher(accessory, url).catchError((Object e) {
+          appleReportsFetcher(accessory).catchError((Object e) {
         logger.e('Apple Find My request failed', error: e);
         if (!warnings.any((w) => w.startsWith('Apple'))) {
           warnings.add('Apple Find My: $e');
@@ -203,7 +218,7 @@ class AccessoryRegistry extends ChangeNotifier {
   }
 
   static Future<List<FindMyLocationReport>> _fetchAppleReports(
-      Accessory accessory, String? url) async {
+      Accessory accessory) async {
     var keyPair = await FindMyController.getKeyPair(accessory.hashedPublicKey);
 
     List<FindMyKeyPair> keyPairs =
@@ -213,7 +228,7 @@ class AccessoryRegistry extends ChangeNotifier {
             .toList();
 
     keyPairs.add(keyPair);
-    return FindMyController.computeResults(keyPairs, url);
+    return FindMyController.fetchReports(keyPairs);
   }
 
   Future<void> _storeHistory(
@@ -243,12 +258,14 @@ class AccessoryRegistry extends ChangeNotifier {
       historyEntriesAsJson[a.id] = a.locationHistory;
     });
 
+    if (loadError != null) return;
     var historyJson = jsonEncode(historyEntriesAsJson);
     _storage.write(key: historyStorageKey, value: historyJson);
   }
 
   /// Stores the user's accessories in persistent storage.
   Future<void> _storeAccessories() async {
+    if (loadError != null) return;
     List jsonList = _accessories.map(jsonEncode).toList();
     await _storage.write(key: accessoryStorageKey, value: jsonList.toString());
   }
@@ -296,8 +313,12 @@ class AccessoryRegistry extends ChangeNotifier {
     for (var i = 0; i < reports.length; i++) {
       if (accessory.markAsRead(reports[i])) {
         logger.d('Decrypting report $i of ${reports.length} with id ${reports[i].hash}');
-        await reports[i].decrypt();
-        decryptedReports.add(reports[i]);
+        try {
+          await reports[i].decrypt();
+          decryptedReports.add(reports[i]);
+        } catch (e) {
+          logger.w('Skipping a damaged report', error: e);
+        }
       } else {
         count++;
       }
@@ -371,7 +392,7 @@ class AccessoryRegistry extends ChangeNotifier {
     notifyListeners();
   }
 
-  void clearInvalidAccessories(List<Accessory> loadedAccessories) async {
+  Future<void> clearInvalidAccessories(List<Accessory> loadedAccessories) async {
     List<int> indicesToRemove = [];
     for (int i = 0; i < accessories.length; i++) {
       if (!accessories[i].hasApple && accessories[i].hasGoogle) {

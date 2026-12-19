@@ -4,6 +4,7 @@ import 'package:flutter_settings_screens/flutter_settings_screens.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../findMy/endpoint.dart';
 import '../google/google_find_hub.dart';
 import '../left_behind/left_behind.dart';
 import '../left_behind/left_behind_page.dart';
@@ -82,6 +83,10 @@ class _PreferencesPageState extends State<PreferencesPage> {
         _check = _Check.failed;
         _checkMessage = e.message;
       });
+      if (e is CertificateChanged && !silent && await _confirmCertificate() == true) {
+        await Endpoint.trust(e.host, e.certificate);
+        if (mounted) await _test();
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -91,6 +96,20 @@ class _PreferencesPageState extends State<PreferencesPage> {
       });
     }
   }
+
+  Future<bool?> _confirmCertificate() => showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('New certificate'),
+          content: const Text('Your endpoint shows another certificate than before. Trust it only if you '
+              'have just renewed it or set up the endpoint again. Otherwise someone in this network may be '
+              'pretending to be your endpoint to get your password.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+            TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Trust')),
+          ],
+        ),
+      );
 
   @override
   Widget build(BuildContext context) {

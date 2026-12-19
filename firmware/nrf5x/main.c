@@ -251,8 +251,9 @@ static void save_counter(void)
     }
     if (free_index < 0)
     {
-        /* Page full: erase it now, the next save starts at the beginning */
+        /* Page full: erase it now and save with the next tick, a reset in between would lose the clock */
         sd_flash_page_erase((uint32_t)clock_store / FLASH_PAGE_SIZE);
+        seconds_since_clock_save = CLOCK_SAVE_INTERVAL_SECONDS;
         return;
     }
     clock_save_value = google_counter;

@@ -7,8 +7,6 @@ import os
 import ssl
 import sys
 import time
-from collections import OrderedDict
-from datetime import datetime,  timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
@@ -30,10 +28,26 @@ google = google_service.GoogleFindMyService(
 logger = logging.getLogger()
 
 
+WEB_APP_ORIGIN = 'https://supaeasy.github.io'
+
+
+def is_protected():
+    return bool(mh_config.getEndpointUser() or mh_config.getEndpointPass())
+
+
 class ServerHandler(BaseHTTPRequestHandler):
+    timeout = 30  # seconds a client may stay silent
 
     def addCORSHeaders(self):
-        self.send_header('Access-Control-Allow-Origin', '*')
+        # Without a password, any website open in the same network could read the locations
+        origin = self.headers.get('Origin') or ''
+        if is_protected():
+            self.send_header('Access-Control-Allow-Origin', '*')
+        else:
+            self.send_header('Vary', 'Origin')
+            if origin != WEB_APP_ORIGIN and urlparse(origin).hostname not in ('localhost', '127.0.0.1'):
+                return
+            self.send_header('Access-Control-Allow-Origin', origin)
         self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
         self.send_header("Access-Control-Allow-Headers", "X-Requested-With")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
@@ -41,10 +55,10 @@ class ServerHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Private-Network","true")
 
     def authenticate(self):
+        if not is_protected():
+            return True
         endpoint_user = mh_config.getEndpointUser()
         endpoint_pass = mh_config.getEndpointPass()
-        if (endpoint_user is None or endpoint_user == "") and (endpoint_pass is None or endpoint_pass == ""):
-            return True
 
         auth_header = self.headers.get('authorization')
         if auth_header:
@@ -150,10 +164,7 @@ class ServerHandler(BaseHTTPRequestHandler):
         else:
             days = 7
         logger.debug('Querying for ' + str(days) + ' days')
-        unixEpoch = int(datetime.now().strftime('%s'))
-        startdate = unixEpoch - (60 * 60 * 24 * days)
-
-        datetime.fromtimestamp(startdate)
+        startdate = int(time.time()) - (60 * 60 * 24 * days)
 
         try:
             r = apple_auth.fetch_reports(body['ids'])
@@ -163,17 +174,10 @@ class ServerHandler(BaseHTTPRequestHandler):
             result = json.loads(r.content.decode())
             results = result['results']
 
-            newResults = OrderedDict()
+            def timestamp(entry):
+                return int.from_bytes(base64.b64decode(entry['payload'])[0:4], 'big') + 978307200
 
-            for idx, entry in enumerate(results):
-                data = base64.b64decode(entry['payload'])
-                timestamp = int.from_bytes(data[0:4], 'big') + 978307200
-                if (timestamp > startdate):
-                    newResults[timestamp] = entry
-
-            sorted_map = OrderedDict(sorted(newResults.items(), reverse=True))
-
-            result["results"] = list(sorted_map.values())
+            result["results"] = sorted((e for e in results if timestamp(e) > startdate), key=timestamp, reverse=True)
             self.send_response(200)
             # send response headers
             self.addCORSHeaders()
@@ -197,11 +201,6 @@ class ServerHandler(BaseHTTPRequestHandler):
             self.addCORSHeaders()
             self.end_headers()
 
-    def getCurrentTimes(self):
-        clientTime = datetime.now(timezone.utc).replace(microsecond=0).isoformat() + 'Z'
-        clientTimestamp = int(datetime.now().strftime('%s'))
-        return clientTime, time.tzname[1], clientTimestamp
-
 
 def check_if_anisette_is_reachable(max_retries=3, retry_delay=10):
     server_url = mh_config.getAnisetteServer()
@@ -218,6 +217,19 @@ def check_if_anisette_is_reachable(max_retries=3, retry_delay=10):
                 time.sleep(retry_delay)
     logger.error(f"Max retries reached. Program will exit. Make sure your Anisette is reachable and start again with 'docker start -ai macless-haystack'")
     sys.exit()
+
+
+def create_server():
+    """The HTTP server, with HTTPS if there is a certificate."""
+    httpd = ThreadingHTTPServer((mh_config.getBindingAddress(), mh_config.getPort()), ServerHandler)
+    if os.path.isfile(mh_config.getCertFile()):
+        ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ssl_context.load_cert_chain(certfile=mh_config.getCertFile(),
+                                    keyfile=mh_config.getKeyFile() if os.path.isfile(mh_config.getKeyFile()) else None)
+        # The handshake belongs to the thread of the client, or a silent one would block all others
+        httpd.socket = ssl_context.wrap_socket(httpd.socket, server_side=True, do_handshake_on_connect=False)
+    return httpd
+
 
 if __name__ == "__main__":
     if mh_config.isAppleEnabled():
@@ -237,34 +249,24 @@ if __name__ == "__main__":
         logger.info('Apple Find My is disabled (apple_enabled = false)')
 
     if google.is_configured():
-        logger.info('Google Find Hub is configured, polling every ' + str(mh_config.getGooglePollMinutes()) + ' minutes')
+        minutes = mh_config.getGooglePollMinutes()
+        logger.info('Google Find Hub is configured, ' + (f'polling every {minutes} minutes' if minutes > 0 else 'polling is off'))
         google.start_poller()
     else:
         logger.info('Google Find Hub is not configured (no ' + mh_config.getGoogleSecretsFile() +
                     '). Run endpoint/google_setup.py to enable it.')
 
-    Handler = ServerHandler
-
-    httpd = ThreadingHTTPServer((mh_config.getBindingAddress(), mh_config.getPort()), Handler)
-    httpd.timeout = 30
+    httpd = create_server()
     address = mh_config.getBindingAddress() + ":" + str(mh_config.getPort())
     if os.path.isfile(mh_config.getCertFile()):
         logger.info("Certificate file " + mh_config.getCertFile() +
                     " exists, so using SSL")
-        ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ssl_context.load_cert_chain(certfile=mh_config.getCertFile(
-        ), keyfile=mh_config.getKeyFile() if os.path.isfile(mh_config.getKeyFile()) else None)
-
-        httpd.socket = ssl_context.wrap_socket(httpd.socket, server_side=True)
-
         logger.info("serving at " + address + " over HTTPS")
     else:
         logger.info("Certificate file " + mh_config.getCertFile() +
                     " not found, so not using SSL")
         logger.info("serving at " + address + " over HTTP")
-    user = mh_config.getEndpointUser()
-    passw = mh_config.getEndpointPass()
-    if (user is None or user == "") and (passw is None or passw == ""):
+    if not is_protected():
         logger.warning("Endpoint is not protected by authentication")
     else:
         logger.info("Endpoint is protected by authentication")

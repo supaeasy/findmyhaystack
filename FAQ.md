@@ -85,7 +85,7 @@ docker inspect findmyhaystack | grep fmh_data
 Check out the *Source*-key. The folder is typically protected and can only be accessed and modified by the root user.
 
 In the folder you'll find the configuration (config.ini), the Apple login (auth_adi.json and macos-adi, or
-auth.json), if there already is one. Additionally, the self-signed certificate used for SSL is also located here.
+auth.json), if there already is one. Your certificate for SSL (certificate.pem) belongs here, too.
 
 #### How can I see the logs?
 
@@ -219,15 +219,16 @@ docker exec -it  findmyhaystack /bin/bash -c "export TERM=xterm; exec bash"
 #### How can I use SSL if the endpoint runs on another machine than the UI?
 
 If you want to use FindMyHaystack not on the same machine your browser is running or you want to use SSL, some extra
-steps are needed. You need a valid certificate, called certificate.pem in the server's folder or you can rename the file
-rename_me.pem as root to certificate.pem and use my self signed one. After that restart the container:
+steps are needed. You need a certificate, called certificate.pem in the data folder of the endpoint. This creates a
+self-signed one that is valid for 10 years:
 
 ```bash
-sudo su
-cd /var/lib/docker/volumes/fmh_data/_data
-mv rename_me.pem certificate.pem
+docker exec findmyhaystack openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=findmyhaystack" \
+  -keyout endpoint/data/privkey.pem -out endpoint/data/certificate.pem
 docker restart findmyhaystack
 ```
+
+Did you use the file rename_me.pem of a version before 1.4.2? Then replace it this way: its private key is public.
 
 If you used a self signed certificate go to your client where you want to run FindMyHaystack and point your browser to
 your endpoint (i.e. <https://myserver:6176>). You should see something like that:

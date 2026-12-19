@@ -89,34 +89,35 @@ class _ItemFileImportState extends State<ItemFileImport> {
     }
 
     var registry = Provider.of<AccessoryRegistry>(context, listen: false);
+    final messenger = ScaffoldMessenger.of(context);
+    var imported = 0;
+    final failed = <String>[];
 
     for (var i = 0; i < accessories!.length; i++) {
       var accessoryDTO = accessories![i];
       var shouldImport = selected?[i] ?? false;
 
       if (shouldImport) {
-        _importAccessory(registry, accessoryDTO);
+        try {
+          await _importAccessory(registry, accessoryDTO);
+          imported++;
+        } catch (_) {
+          failed.add(accessoryDTO.name);
+        }
       }
     }
 
-    var nrOfImports = selected?.fold<int>(
-            0,
-            (previousValue, element) =>
-                element ? previousValue + 1 : previousValue) ??
-        0;
-    if (nrOfImports > 0) {
-      var snackbar = SnackBar(
-        content: Text(
-            'Successfully imported ${nrOfImports.toString()} accessories.'),
-      );
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(snackbar);
-      }
+    if (imported + failed.length > 0) {
+      messenger.showSnackBar(SnackBar(
+          content: Text([
+        if (imported > 0) 'Successfully imported $imported accessories.',
+        if (failed.isNotEmpty) 'The key is damaged: ${failed.join(', ')}',
+      ].join('\n'))));
     }
   }
 
   /// Import a specific [accessory] by converting the DTO to the internal representation.
-  void _importAccessory(
+  Future<void> _importAccessory(
       AccessoryRegistry registry, AccessoryDTO accessoryDTO) async {
     Color color = Colors.grey;
     if (accessoryDTO.colorComponents.length == 4) {
@@ -150,7 +151,7 @@ class _ItemFileImportState extends State<ItemFileImport> {
         googleName: accessoryDTO.googleName,
         datePublished: DateTime(1970),
         hashedPublicKey: hashedPublicKey,
-        id: accessoryDTO.id.toString(),
+        id: '', // set below
         name: accessoryDTO.name,
         color: color,
         icon: icon,
@@ -161,6 +162,7 @@ class _ItemFileImportState extends State<ItemFileImport> {
         lastBatteryStatus: null,
         additionalKeys: additionalPublicKeys);
 
+    newAccessory.id = newAccessory.ownId;
     registry.addAccessory(newAccessory);
   }
 
@@ -225,7 +227,8 @@ class _ItemFileImportState extends State<ItemFileImport> {
                               _buildProperty('Color',
                                   accessory.colorComponents.toString()),
                               _buildProperty('Icon', accessory.icon),
-                              _buildProperty(
+                              if (accessory.privateKey.length > 8)
+                                _buildProperty(
                                   'privateKey',
                                   accessory.privateKey.replaceRange(
                                     4,
@@ -272,10 +275,11 @@ class _ItemFileImportState extends State<ItemFileImport> {
         title: const Text('Select Accessories'),
         actions: [
           ElevatedButton(
-            onPressed: () {
+            onPressed: () async {
               if (accessories != null) {
-                _importSelectedAccessories();
-                Navigator.of(context, rootNavigator: true).pop();
+                final navigator = Navigator.of(context, rootNavigator: true);
+                await _importSelectedAccessories();
+                navigator.pop();
               }
             },
             child: const Text('Import'),

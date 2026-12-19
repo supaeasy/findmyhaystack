@@ -266,3 +266,140 @@ def test_half_finished_login_is_not_configured(service):
     with open(service.secrets_file, 'w') as f:
         json.dump({'aas_token': 'x', 'fcm_credentials': {'fcm': {}}, 'username': 'a@b.c'}, f)
     assert not service.is_configured()
+
+
+# ---------------------------------------------------------------------- one problem must not stop the rest
+
+def test_an_unreadable_tracker_does_not_stop_the_others(service, monkeypatch):
+    from ProtoDecoders import DeviceUpdate_pb2
+    from SpotApi.CreateBleDevice.config import mcu_fast_pair_model_id
+    import NovaApi.ExecuteAction.LocateTracker.decrypt_locations as dl
+    import NovaApi.ListDevices.nbe_list_devices as nbe
+    import SpotApi.spot_request as spot
+    devices = DeviceUpdate_pb2.DevicesList()
+    for canonic_id in ('old', 'good'):
+        device = devices.deviceMetadata.add()
+        device.identifierInformation.canonicIds.canonicId.add().id = canonic_id
+        registration = device.information.deviceRegistration
+        registration.model, registration.fastPairModelId = canonic_id, mcu_fast_pair_model_id
+        registration.pairDate = int(time.time()) - 9000
+
+    def identity_key(registration):
+        if registration.model == 'old':
+            raise RuntimeError('Tracker was encrypted with an outdated owner key')
+        return service.test_eik
+
+    uploads = []
+    monkeypatch.setattr(dl, 'retrieve_identity_key', identity_key)
+    monkeypatch.setattr(nbe, 'request_device_list', lambda: devices.SerializeToString().hex())
+    monkeypatch.setattr(spot, 'spot_request', lambda scope, payload: uploads.append(payload))
+    monkeypatch.setattr(service, '_require_configured', lambda: None)
+
+    assert [d['id'] for d in service.list_devices()] == ['old', 'good']
+    request = DeviceUpdate_pb2.UploadPrecomputedPublicKeyIdsRequest.FromString(uploads[0])
+    assert [d.canonicId.id for d in request.deviceEids] == ['good']
+    assert set(service.advertised_eids(['old', 'good'])) == {'good'}
+
+
+def test_silent_trackers_are_asked_at_the_same_time(service, monkeypatch):
+    import threading
+    together = threading.Barrier(4, timeout=5)  # breaks if they come one after the other
+
+    def locate(canonic_id):
+        together.wait()
+        raise TimeoutError('silent')
+
+    monkeypatch.setattr(service, 'is_configured', lambda: True)
+    monkeypatch.setattr(service, 'locate', locate)
+    _, errors = service.get_reports(list('abcd'), days=7)
+    assert errors == dict.fromkeys('abcd', 'silent')
+
+
+@pytest.mark.parametrize('minutes, located, pause', [(0, [], 3600), (15, ['tag'], 900)])
+def test_ids_are_announced_also_without_polling(service, monkeypatch, minutes, located, pause):
+    calls, pauses = [], []
+
+    def sleep(seconds):
+        pauses.append(seconds)
+        if len(pauses) == 2:
+            raise SystemExit
+
+    service.poll_minutes = minutes
+    monkeypatch.setattr(google_service.time, 'sleep', sleep)
+    monkeypatch.setattr(service, 'is_configured', lambda: True)
+    monkeypatch.setattr(service, 'list_devices', lambda: calls.append('list') or [{'id': 'tag', 'kind': 'custom', 'name': 't'}])
+    monkeypatch.setattr(service, 'locate', calls.append)
+    with pytest.raises(SystemExit):
+        service._poll_loop()
+    assert calls == ['list', *located] and pauses[1] == pause
+
+
+def test_an_unreadable_history_is_kept(service):
+    with open(service.history_file, 'w') as f:
+        f.write('{"cid": [')
+    assert service._load_history() == {}
+    assert os.path.exists(service.history_file + '.broken')
+
+
+def test_requests_to_google_have_a_timeout(monkeypatch):
+    import gpsoauth
+    import requests
+    import Auth.token_retrieval  # noqa: F401
+    import NovaApi.nova_request as nova
+    seen = []
+
+    def send(self, request, **kwargs):
+        seen.append(kwargs['timeout'])
+        raise requests.ConnectionError
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, 'send', send)
+    monkeypatch.setattr(nova, 'get_adm_token', lambda username: 'token')
+    with pytest.raises(requests.ConnectionError):
+        nova.nova_request('scope', '00')
+    with pytest.raises(requests.ConnectionError):
+        gpsoauth.perform_oauth('a@b.c', 'token', '0', 'service', 'app', 'sig')
+    assert seen == [30, 30]
+
+
+def test_the_push_client_can_start_again_after_a_failed_connection():
+    import asyncio
+    from Auth.firebase_messaging import FcmPushClient
+    from Auth.firebase_messaging.fcmpushclient import FcmPushClientConfig, FcmPushClientRunState
+
+    async def run():
+        config = FcmPushClientConfig(start_seconds_before_retry_connect=0, monitor_interval=0.01)
+        client = FcmPushClient(lambda *_: None, None, {}, config=config)
+
+        async def no_connection():
+            return False
+
+        client._connect = no_connection
+        await client.start()
+        await asyncio.wait(client.tasks, timeout=5)
+        return client.run_state
+
+    assert asyncio.run(run()) == FcmPushClientRunState.STOPPING  # what ensure_listening() looks for
+
+
+def test_the_listener_is_restarted_only_once():
+    import asyncio
+    import threading
+    from Auth.fcm_receiver import FcmReceiver
+    from Auth.firebase_messaging.fcmpushclient import FcmPushClientRunState
+    starts = []
+
+    class Client:
+        run_state = FcmPushClientRunState.STOPPING
+
+        async def start(self):
+            await asyncio.sleep(0.1)
+            starts.append(1)
+            self.run_state = FcmPushClientRunState.STARTING_TASKS
+
+    receiver = object.__new__(FcmReceiver)
+    receiver._listening, receiver._loop, receiver.pc = True, asyncio.new_event_loop(), Client()
+    threading.Thread(target=receiver._loop.run_forever, daemon=True).start()
+    receiver.ensure_listening()
+    receiver.ensure_listening()
+    receiver._loop.call_soon_threadsafe(receiver._loop.stop)
+    assert len(starts) == 1

@@ -57,7 +57,7 @@ android {
     }
     buildTypes {
         release {
-            // Signing with the debug keys for now, so `flutter run --release` works.
+            // This key is public. GitHub Actions adds a private one afterwards, see ../sign-apk.sh
             signingConfig signingConfigs.debug
 
         }

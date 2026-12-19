@@ -23,6 +23,7 @@ import secrets
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 logger = logging.getLogger(__name__)
 
@@ -191,7 +192,7 @@ class GoogleFindMyService:
         """
         self._require_configured()
         from FMDNCrypto.eid_generator import ROTATION_PERIOD, generate_eid
-        from NovaApi.ExecuteAction.LocateTracker.decrypt_locations import is_mcu_tracker, retrieve_identity_key
+        from NovaApi.ExecuteAction.LocateTracker.decrypt_locations import is_mcu_tracker
         from NovaApi.ListDevices.nbe_list_devices import request_device_list
         from ProtoDecoders.decoder import parse_device_list_protobuf
 
@@ -204,8 +205,10 @@ class GoogleFindMyService:
             ids = {c.id for c in device.identifierInformation.canonicIds.canonicId} & wanted
             if not ids or not is_mcu_tracker(registration):
                 continue
-            eik = retrieve_identity_key(registration)
             canonic_id = ids.pop()
+            eik = self._identity_key(registration, canonic_id)
+            if eik is None:
+                continue
             if not self._is_rolling(registration, canonic_id):
                 result[canonic_id] = {'rolling': False, 'validUntil': None, 'eids': [generate_eid(eik, 0).hex()]}
                 continue
@@ -217,13 +220,23 @@ class GoogleFindMyService:
             result[canonic_id] = {'rolling': True, 'validUntil': end, 'eids': eids}
         return result
 
+    @staticmethod
+    def _identity_key(registration, canonic_id):
+        """None if it cannot be decrypted, e.g. after the end-to-end encrypted data was reset. The other tags go on."""
+        from NovaApi.ExecuteAction.LocateTracker.decrypt_locations import retrieve_identity_key
+        try:
+            return retrieve_identity_key(registration)
+        except Exception as e:
+            logger.warning(f'Skipping the Google tracker {canonic_id}: {e}')
+            return None
+
     def _refresh_custom_trackers(self, device_list, devices, force=False):
         """Google must know the EIDs of custom trackers in advance (max. 4 days)."""
         if not any(d['kind'] == 'custom' for d in devices):
             return
         if not force and time.time() - self._last_custom_refresh < _CUSTOM_TRACKER_REFRESH_SECONDS:
             return
-        from NovaApi.ExecuteAction.LocateTracker.decrypt_locations import retrieve_identity_key, is_mcu_tracker
+        from NovaApi.ExecuteAction.LocateTracker.decrypt_locations import is_mcu_tracker
         from ProtoDecoders.DeviceUpdate_pb2 import UploadPrecomputedPublicKeyIdsRequest, PublicKeyIdList
         from SpotApi.CreateBleDevice.config import max_truncated_eid_seconds_server
         from SpotApi.spot_request import spot_request
@@ -236,13 +249,15 @@ class GoogleFindMyService:
             if not is_mcu_tracker(registration):
                 continue
             canonic_id = device.identifierInformation.canonicIds.canonicId[0].id
+            eik = self._identity_key(registration, canonic_id)
+            if eik is None:
+                continue
             rolling = self._is_rolling(registration, canonic_id)
             rolling_count += rolling
             lookback = _ROLLING_LOOKBACK_SECONDS if rolling else _STATIC_LOOKBACK_SECONDS
             ids = UploadPrecomputedPublicKeyIdsRequest.DevicePublicKeyIds()
             ids.pairDate = registration.pairDate
             ids.canonicId.id = canonic_id
-            eik = retrieve_identity_key(registration)
             for timestamp, truncated in precomputed_eids(eik, registration.pairDate, now - lookback,
                                                          max_truncated_eid_seconds_server, rolling):
                 info = PublicKeyIdList.PublicKeyIdInfo()
@@ -489,7 +504,12 @@ class GoogleFindMyService:
         try:
             with open(self.history_file, 'r') as f:
                 return json.load(f)
-        except (OSError, ValueError):
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as e:
+            # Kept aside, the next location would overwrite it
+            logger.error(f'Cannot read the Google history, moved it to {self.history_file}.broken: {e}')
+            os.replace(self.history_file, self.history_file + '.broken')
             return {}
 
     def _store(self, canonic_id, reports):
@@ -515,15 +535,20 @@ class GoogleFindMyService:
     def get_reports(self, canonic_ids, days, refresh=True):
         """Returns the stored reports (newest first); refreshes trackers not located recently."""
         errors = {}
+
+        def locate(canonic_id):
+            try:
+                self.locate(canonic_id)
+            except Exception as e:
+                logger.error(f'Google locate for {canonic_id} failed: {e}')
+                errors[canonic_id] = str(e)
+
         if refresh and self.is_configured():
-            for canonic_id in canonic_ids:
-                if time.time() - self._last_locate.get(canonic_id, 0) < self.refresh_age_seconds:
-                    continue
-                try:
-                    self.locate(canonic_id)
-                except Exception as e:
-                    logger.error(f'Google locate for {canonic_id} failed: {e}')
-                    errors[canonic_id] = str(e)
+            outdated = [i for i in canonic_ids
+                        if time.time() - self._last_locate.get(i, 0) >= self.refresh_age_seconds]
+            # At the same time, the app does not wait long enough for several silent trackers in a row
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                list(pool.map(locate, outdated))
         limit = time.time() - days * 86400
         with self._history_lock:
             results = [r for cid in canonic_ids for r in self._history.get(cid, []) if r['timestamp'] >= limit]
@@ -533,9 +558,6 @@ class GoogleFindMyService:
     # ------------------------------------------------------------------ poller
 
     def start_poller(self):
-        if self.poll_minutes <= 0:
-            logger.info('Google polling disabled')
-            return
         thread = threading.Thread(target=self._poll_loop, name='google-poller', daemon=True)
         thread.start()
 
@@ -546,7 +568,7 @@ class GoogleFindMyService:
                 try:
                     devices = self.list_devices()
                     for device in devices:
-                        if device['kind'] == 'android':
+                        if device['kind'] == 'android' or self.poll_minutes <= 0:
                             continue
                         try:
                             self.locate(device['id'])
@@ -556,7 +578,8 @@ class GoogleFindMyService:
                 except Exception as e:
                     self._last_error = str(e)
                     logger.error(f'Google polling failed: {e}')
-            time.sleep(self.poll_minutes * 60)
+            # Also without polling: list_devices() announces the IDs of the DIY tags, else Google forgets them
+            time.sleep((self.poll_minutes if self.poll_minutes > 0 else 60) * 60)
 
 
 def _b64(data):

@@ -14,8 +14,12 @@ class TagStore:
         try:
             with open(self.path, 'r', encoding='utf-8') as f:
                 return json.load(f)
-        except (OSError, ValueError):
+        except FileNotFoundError:
             return []
+        except (OSError, ValueError) as e:
+            # Not an empty list: saving the next tag would overwrite the keys of all others
+            raise RuntimeError(f'Cannot read your tags, nothing was changed. Close programs that use {self.path} and try '
+                               f'again. ({e})') from e
 
     def get(self, tag_id):
         return next((t for t in self.all() if t['id'] == tag_id), None)

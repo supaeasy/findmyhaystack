@@ -253,7 +253,8 @@ The login is stored in `endpoint/data/google_secrets.json`. Copy it to the endpo
 
 ### 4. Protect the endpoint
 
-Without a password, everyone who can reach the endpoint can see the locations of your Google tags. Set one in `config.ini`:
+Without a password, everyone who can reach the endpoint can see the locations of your Google tags, and a web version that you host yourself
+cannot use it. Set one in `config.ini`:
 
 ```ini
 endpoint_user=me
@@ -368,10 +369,10 @@ your phone, your endpoint and the computer with the Studio.
 - **Computer with the Studio**: `tags.json` with the private keys of your tags and `google_secrets.json`, in `%APPDATA%\FindMyHaystack Studio`
   ([other systems](studio/README.md#where-are-my-keys)). Both are as sensitive as passwords.
 - **Exported files** contain private keys. Anyone who has them can locate the tag.
-- The Android app accepts every certificate, so that self-signed ones work at home. HTTPS alone therefore does not prove that it is talking to
-  *your* endpoint; in networks you do not trust, use a VPN.
-- The logs of the endpoint (`docker logs`) can contain keys and, with the old Anisette login, the Apple token. Look through them before you post them
-  anywhere, or set `loglevel=INFO` in `config.ini`.
+- The Android app accepts a self-signed certificate the first time it sees your endpoint and from then on only this one. So connect it at home for
+  the first time. If the certificate changes, the app stops until you confirm the new one under **Settings → Test connection**.
+- The logs of the endpoint (`docker logs`) can contain keys and reports with `loglevel=DEBUG` in `config.ini`, which was the default before version
+  1.4.2. Set it to `INFO`, and look through the logs before you post them anywhere.
 
 ### Remove everything
 

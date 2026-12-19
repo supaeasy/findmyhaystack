@@ -106,12 +106,9 @@ class ItemExportMenu extends StatelessWidget {
         });
   }
 
-  /// Export the serialized [accessories] as a JSON file.
-  ///
-  /// The OpenHaystack export format is used for interoperability with
-  /// the desktop app.
-  Future<void> _exportAccessoriesAsJSON(List<Accessory> accessories) async {
-    const filename = 'accessories.json';
+  /// The content of the export file, see [AccessoryDTO].
+  @visibleForTesting
+  static Future<String> encodeAccessories(List<Accessory> accessories) async {
     // Convert accessories to export format
     List<AccessoryDTO> exportAccessories = [];
     for (Accessory accessory in accessories) {
@@ -123,11 +120,11 @@ class ItemExportMenu extends StatelessWidget {
           : <String>[];
 
       exportAccessories.add(AccessoryDTO(
-          id: int.tryParse(accessory.id) ?? 0,
+          id: int.tryParse(accessory.id) ?? accessory.id.hashCode,
           colorComponents: [
-            accessory.color.r / 255,
-            accessory.color.g / 255,
-            accessory.color.b / 255,
+            accessory.color.r,
+            accessory.color.g,
+            accessory.color.b,
             accessory.color.a,
           ],
           name: accessory.name,
@@ -139,7 +136,16 @@ class ItemExportMenu extends StatelessWidget {
           googleName: accessory.googleName));
     }
     JsonEncoder encoder = const JsonEncoder.withIndent('  '); // format output
-    String encodedAccessories = encoder.convert(exportAccessories);
+    return encoder.convert(exportAccessories);
+  }
+
+  /// Export the serialized [accessories] as a JSON file.
+  ///
+  /// The OpenHaystack export format is used for interoperability with
+  /// the desktop app.
+  Future<void> _exportAccessoriesAsJSON(List<Accessory> accessories) async {
+    const filename = 'accessories.json';
+    final encodedAccessories = await encodeAccessories(accessories);
 
     if (kIsWeb) {
       final blob =

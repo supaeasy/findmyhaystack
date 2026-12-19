@@ -1,15 +1,11 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
-import 'package:flutter_settings_screens/flutter_settings_screens.dart';
-import 'package:http/http.dart' as http;
 import 'package:logger/logger.dart';
 import 'package:pointycastle/digests/sha256.dart';
 
+import '../findMy/endpoint.dart';
 import '../findMy/models.dart';
-import '../preferences/user_preferences_model.dart';
 
 /// A tracker in the user's Google Find Hub account (as known to the endpoint).
 class GoogleDevice {
@@ -47,98 +43,20 @@ class GoogleRegistration {
   GoogleRegistration(this.id, this.name, this.eid);
 }
 
-class EndpointException implements Exception {
-  final int? statusCode;
-  final String message;
-
-  EndpointException(this.message, [this.statusCode]);
-
-  bool get notConfigured => statusCode == 409;
-
-  @override
-  String toString() => message;
-}
-
 /// Talks to the /google/* routes of the findmyhaystack endpoint. The endpoint
 /// holds the Google login, decrypts the reports and keeps a history.
 class GoogleFindHub {
   static final logger = Logger(printer: PrettyPrinter(methodCount: 0));
 
-  static String get _baseUrl {
-    var url = Settings.getValue<String>(endpointUrl) ?? '';
-    if (url.isEmpty) url = 'http://localhost:6176';
-    while (url.endsWith('/')) {
-      url = url.substring(0, url.length - 1);
-    }
-    return url;
-  }
-
-  static String? get _credentials {
-    final user = Settings.getValue<String>(endpointUser, defaultValue: '')!;
-    final pass = Settings.getValue<String>(endpointPass, defaultValue: '')!;
-    if (user.trim().isEmpty && pass.trim().isEmpty) return null;
-    return 'Basic ${base64.encode(utf8.encode("$user:$pass"))}';
-  }
-
   static Future<dynamic> _request(String method, String path,
-      {Map<String, dynamic>? body,
-      Duration timeout = const Duration(seconds: 90)}) async {
-    final uri = Uri.parse('$_baseUrl$path');
-    final headers = <String, String>{'Content-Type': 'application/json'};
-    final credentials = _credentials;
-    if (credentials != null) headers['Authorization'] = credentials;
-
-    int status;
-    String text;
-    if (kIsWeb) {
-      final response = method == 'GET'
-          ? await http.get(uri, headers: headers).timeout(timeout)
-          : await http
-              .post(uri, headers: headers, body: jsonEncode(body ?? {}))
-              .timeout(timeout);
-      status = response.statusCode;
-      text = response.body;
-    } else {
-      final client = HttpClient()
-        // The endpoint usually runs with a self-signed certificate at home.
-        ..badCertificateCallback = (X509Certificate cert, String host, int port) => true;
-      try {
-        final request = method == 'GET'
-            ? await client.getUrl(uri)
-            : await client.postUrl(uri);
-        headers.forEach(request.headers.set);
-        if (method != 'GET') {
-          final encoded = utf8.encode(jsonEncode(body ?? {}));
-          request.headers.set(HttpHeaders.contentLengthHeader, encoded.length);
-          request.add(encoded);
-        }
-        final response = await request.close().timeout(timeout);
-        status = response.statusCode;
-        text = await response.transform(utf8.decoder).join();
-      } finally {
-        client.close();
-      }
-    }
-
-    if (status == 401) {
-      throw EndpointException('Authentication failure. User/password wrong', 401);
-    }
-    dynamic decoded;
+      {Map<String, dynamic>? body, Duration timeout = const Duration(seconds: 90)}) async {
     try {
-      decoded = text.isEmpty ? null : jsonDecode(text);
-    } catch (_) {
-      decoded = null;
+      return await Endpoint.request(method, path, body: body, timeout: timeout);
+    } on EndpointException catch (e) {
+      if (e.statusCode != 404) rethrow;
+      throw EndpointException(
+          'This endpoint does not support Google Find Hub. Update it to findmyhaystack.', 404);
     }
-    if (status != 200) {
-      final error = decoded is Map ? decoded['error'] : null;
-      if (status == 404) {
-        throw EndpointException(
-            'This endpoint does not support Google Find Hub. Update it to findmyhaystack.',
-            404);
-      }
-      throw EndpointException(error?.toString() ?? 'Endpoint answered $status', status);
-    }
-    return decoded;
   }
 
   static Future<GoogleStatus> status() async {

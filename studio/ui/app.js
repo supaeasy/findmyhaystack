@@ -86,7 +86,7 @@
       refresh().then(() => {
         const tags = S.state.tags;
         if (tags.length) navigate('tag', tags[tags.length - 1].id); else navigate('home');
-      });
+      }).catch((e) => { $('#content').innerHTML = `<div class="callout">${ICON.warn}<div>${esc(e.message || e)}</div></div>`; });
     } else {
       window.addEventListener('pywebviewready', start, { once: true });
     }
@@ -826,6 +826,8 @@
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'n') { ev.preventDefault(); navigate('new'); }
     if (ev.key === 'Enter' && ev.target.matches('[data-action="name"]')) { $('[data-action="create"]')?.click(); }
   });
+
+  window.addEventListener('unhandledrejection', (ev) => toast(ev.reason?.message || ev.reason, 'error'));
 
   start();
 })();
